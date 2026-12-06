@@ -1,0 +1,13 @@
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+name: fraud
+nodes:
+  - role: control-plane
+  # API Pods run here (nodeSelector role=api in the chart).
+  - role: worker
+    labels:
+      role: api
+  # Load generator runs here (nodeSelector role=loadgen).
+  - role: worker
+    labels:
+      role: loadgen

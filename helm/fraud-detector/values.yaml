@@ -1,0 +1,43 @@
+image:
+  repository: fraud-detector
+  tag: local
+  pullPolicy: IfNotPresent
+
+containerPort: 8080
+
+# Empty means the scheduler may place Pods on any node.
+nodeSelector: {}
+
+service:
+  type: ClusterIP
+  port: 80
+
+# PLACEHOLDERS, not measured yet. Replace after the kind ramp test.
+# No CPU limit on purpose: CPU is request only.
+resources:
+  requests:
+    cpu: 500m
+    memory: 1Gi
+  limits:
+    memory: 1Gi
+
+# PLACEHOLDER timings. Startup budget = failureThreshold * periodSeconds
+# and must exceed the measured worst-case model load.
+probes:
+  path: /health
+  startup:
+    periodSeconds: 5
+    failureThreshold: 30
+  liveness:
+    periodSeconds: 10
+    failureThreshold: 3
+  readiness:
+    periodSeconds: 5
+    failureThreshold: 3
+
+# PLACEHOLDER target; set after measuring CPU per Pod.
+hpa:
+  enabled: true
+  minReplicas: 1
+  maxReplicas: 4
+  targetCPUUtilizationPercentage: 70

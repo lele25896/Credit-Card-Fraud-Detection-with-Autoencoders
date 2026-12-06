@@ -1,0 +1,13 @@
+# Image is built locally and loaded into kind, never pulled.
+image:
+  repository: fraud-detector
+  tag: local
+  pullPolicy: IfNotPresent
+
+# Pin API Pods to the worker labeled role=api in kind/kind-config.yaml.
+nodeSelector:
+  role: api
+
+# Reached with kubectl port-forward.
+service:
+  type: ClusterIP
