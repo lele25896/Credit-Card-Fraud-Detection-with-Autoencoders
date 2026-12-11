@@ -100,6 +100,64 @@ http://localhost:8000/docs
 
 ---
 
+## Kubernetes
+
+The same API also runs on Kubernetes, packaged as a Helm chart and load tested on a local [kind](https://kind.sigs.k8s.io/) cluster. Cloud Run remains the live deployment. The chart has not been run on a cloud cluster yet.
+
+```
+caller -> Service -> 1 to 4 Pods (HPA on CPU)
+Pod: accept backlog 16 -> at most 5 /predict requests running, else 503 -> model
+     second process on :8081 -> /livez, /readyz
+```
+
+### Design decisions
+
+- **Probes run in their own process.** When they shared the API port, a Pod at 400 requests per second (rps) failed its liveness probe and was restarted. The API now sends a heartbeat from its event loop to a second process. A busy Pod keeps passing; a frozen one leaves the Service and is then restarted.
+- **A saturated Pod rejects instead of queueing.** With default settings, successful requests took over 3 seconds at 400 rps. The chart shortens the kernel accept queue to 16 and answers 503 when 5 predictions are already running. uvicorn's `--limit-concurrency` was dropped because it also counts idle keep-alive connections.
+- **Sizing from measurements.** CPU request 300m, memory request 384Mi and limit 512Mi (measured peak about 320Mi), HPA target 100% of the CPU request.
+
+### Load test results
+
+[k6](https://k6.io/) with a fixed arrival rate and a new connection for every request. Latency is for successful requests and includes connection setup. "Other failures" are timeouts and connections slower than 100 ms. One run per row, on one laptop with 24 logical CPUs.
+
+| Scenario | p95 / p99 | 503 | Other failures | Successful rps |
+|---|---|---|---|---|
+| 1 Pod, 100 rps | 4.5 / 5.4 ms | 0% | 0% | 100 |
+| 1 Pod, 400 rps for 3 minutes | 36 / 53 ms | 45.6% | 0.01% | 218 |
+| Autoscaling, 400 rps, first 90 s | 32 / 69 ms | 20.0% | 0.38% | 318 |
+| Autoscaling, 400 rps, next 180 s | 7.0 / 13.6 ms | 0.04% | 0% | 400 |
+
+In the autoscaling run all 4 Pods were ready 36 seconds after the load jumped. No Pod was restarted in any of these runs.
+
+### Known limits
+
+- Clients that reuse connections were not load tested.
+- If the prediction threads deadlock while the event loop keeps running, liveness does not notice.
+- CI only lints and renders the chart, so it cannot catch probe, resource or startup problems.
+- All numbers come from kind on a single machine and will differ on a cloud cluster.
+
+### Run it on kind
+
+Needs Docker, kind, kubectl and Helm.
+
+```bash
+kind create cluster --config kind/kind-config.yaml
+docker build -t fraud-detector:local .
+kind load docker-image fraud-detector:local --name fraud
+helm upgrade --install fraud helm/fraud-detector -f helm/fraud-detector/values-kind.yaml
+kubectl port-forward svc/fraud 8000:80
+```
+
+The node image is pinned to Kubernetes 1.34 because newer kubelets refuse cgroup v1 hosts.
+
+The load test is a PowerShell script written for Windows. It also installs metrics-server, which autoscaling needs:
+
+```powershell
+.\loadtest\run.ps1 -Hpa -Rates "100" -PlateauSec 60 -ScaleRate 400
+```
+
+---
+
 ## Project Structure
 
 ```
@@ -112,8 +170,15 @@ http://localhost:8000/docs
 ├── requirements.txt      # pinned dependencies
 ├── Dockerfile            # CPU-only PyTorch image
 ├── docker-compose.yml    # single-command deploy
-└── app/
-    └── main.py           # FastAPI application
+├── app/
+│   ├── main.py           # FastAPI application
+│   ├── probes.py         # Kubernetes probe server (separate process)
+│   └── limit.py          # rejects requests above the in-flight limit
+├── helm/fraud-detector/  # Helm chart
+├── kind/                 # local cluster config
+├── loadtest/             # k6 script and runner
+├── terraform/            # Cloud Run infrastructure
+└── tests/                # API, probe and limit tests
 ```
 
 > `creditcard.csv` is not included in this repository due to file size. Download it from Kaggle (see Setup).
