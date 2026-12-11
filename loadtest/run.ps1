@@ -1,4 +1,5 @@
-# Measuring run on the kind cluster "fraud": HPA off, 1 replica, k6 as a Job on the loadgen node.
+# Load test on the kind cluster "fraud", k6 as a Job on the loadgen node. Default: HPA off, 1 replica.
+# -Hpa: autoscaling on, starting from 1 Pod: .\loadtest\run.ps1 -Hpa -Rates "100" -PlateauSec 60 -ScaleRate 400
 # Needs the image already loaded: kind load docker-image fraud-detector:local --name fraud
 # Example: .\loadtest\run.ps1 -Rates "10,25,50" -PlateauSec 120 -FlatRate 25 -FlatSec 300
 param(
@@ -6,7 +7,9 @@ param(
     [int]$PlateauSec = 120,
     [int]$FlatRate = 0,
     [int]$FlatSec = 300,
-    [int]$WarmupRate = 5
+    [int]$WarmupRate = 5,
+    [switch]$Hpa,
+    [int]$ScaleRate = 0
 )
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
@@ -34,6 +37,15 @@ try {
     kubectl --context $ctx rollout restart deployment/fraud | Out-Null
     kubectl --context $ctx rollout status deployment/fraud --timeout=4m | Out-Null
     Assert-Ok 'rollout'
+    if ($Hpa) {
+        Invoke-Chart @()
+        # Without a first CPU reading the HPA cannot react.
+        $wait = [Diagnostics.Stopwatch]::StartNew()
+        while (-not (kubectl --context $ctx get hpa fraud -o jsonpath='{.status.currentMetrics[0].resource.current.averageUtilization}')) {
+            if ($wait.Elapsed.TotalSeconds -gt 180) { throw 'HPA never got a CPU reading' }
+            Start-Sleep -Seconds 5
+        }
+    }
 
     kubectl --context $ctx delete job k6 --ignore-not-found --wait | Out-Null
     kubectl --context $ctx create configmap k6-script --from-file="$PSScriptRoot\staircase.js" --dry-run=client -o yaml | kubectl --context $ctx apply -f - | Out-Null
@@ -60,6 +72,7 @@ spec:
             - {name: FLAT_RATE, value: "$FlatRate"}
             - {name: FLAT_S, value: "$FlatSec"}
             - {name: WARMUP_RATE, value: "$WarmupRate"}
+            - {name: SCALE_RATE, value: "$ScaleRate"}
           volumeMounts:
             - {name: scripts, mountPath: /scripts}
       volumes:
@@ -78,6 +91,7 @@ spec:
 
     $tiers = @(@{n = 'warmup'; s = $PlateauSec }) + @($Rates.Split(',') | ForEach-Object { @{n = "rps$_"; s = $PlateauSec } })
     if ($FlatRate -gt 0) { $tiers += @{n = "flat$FlatRate"; s = $FlatSec } }
+    if ($ScaleRate -gt 0) { $tiers += @{n = "scaleup$ScaleRate"; s = 90 }, @{n = "steady$ScaleRate"; s = 180 } }
     $total = ($tiers | ForEach-Object { $_.s } | Measure-Object -Sum).Sum
 
     $clock = [Diagnostics.Stopwatch]::StartNew()
@@ -90,7 +104,7 @@ spec:
 
         $h = Get-HostCpu
         $cpu += $h
-        [pscustomobject]@{time = Get-Date -Format 'HH:mm:ss'; tier = $tier; sec_in_tier = $into; host_cpu_pct = $h } |
+        [pscustomobject]@{time = Get-Date -Format 'HH:mm:ss'; tier = $tier; sec_in_tier = $into; host_cpu_pct = $h; ready_pods = kubectl --context $ctx get deploy fraud -o jsonpath='{.status.readyReplicas}' } |
             Export-Csv "$out\host.csv" -Append -NoTypeInformation
 
         if ($t -ge $nextTop) {
@@ -119,12 +133,15 @@ spec:
 
     Get-Content "$out\k6.txt" | Select-String -Pattern '^SUMMARY' -Context 0, 20 | ForEach-Object { $_.Context.PostContext }
     Get-Content "$out\api-pod.txt"
-    # Probe failures after startup, for the current API Pod.
-    $name = (kubectl --context $ctx get pods -l app.kubernetes.io/instance=fraud -o jsonpath='{.items[0].metadata.name}')
-    $events = kubectl --context $ctx get events --field-selector "involvedObject.name=$name" -o custom-columns='COUNT:.count,REASON:.reason,MSG:.message' |
-        Select-String 'Liveness|Readiness|Killing' | ForEach-Object { $_.Line }
+    # First moment each ready-Pod count was seen.
+    Import-Csv "$out\host.csv" | Group-Object ready_pods | ForEach-Object { $f = $_.Group[0]; "ready=$($_.Name) first at $($f.tier) +$($f.sec_in_tier)s ($($f.time))" }
+    # Probe failures after startup, for every current API Pod.
+    $events = @((kubectl --context $ctx get pods -l app.kubernetes.io/instance=fraud -o jsonpath='{.items[*].metadata.name}') -split ' ' | ForEach-Object {
+            kubectl --context $ctx get events --field-selector "involvedObject.name=$_" -o custom-columns='POD:.involvedObject.name,COUNT:.count,REASON:.reason,MSG:.message' |
+                Select-String 'Liveness|Readiness|Killing' | ForEach-Object { $_.Line }
+        })
     "liveness/readiness events:"; if ($events) { $events } else { 'none' }
-    Set-Content "$out\probe-events.txt" -Value @($events) -Encoding utf8
+    Set-Content "$out\probe-events.txt" -Value $events -Encoding utf8
     "peak sampled memory: $peak Mi"
     "worst ~15 s host CPU: $([int]$worst) %"
     if ($worst -ge 80) { 'DISCARD THIS RUN: host CPU reached 80 %' }

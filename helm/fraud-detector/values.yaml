@@ -18,14 +18,14 @@ service:
   type: ClusterIP
   port: 80
 
-# PLACEHOLDERS, not measured yet. Replace after the kind ramp test.
+# From the kind load tests: ~270m CPU per Pod at 100 rps, 320Mi peak memory.
 # No CPU limit on purpose: CPU is request only.
 resources:
   requests:
-    cpu: 500m
-    memory: 1Gi
+    cpu: 300m
+    memory: 384Mi
   limits:
-    memory: 1Gi
+    memory: 512Mi
 
 # PLACEHOLDER timings. Startup budget = failureThreshold * periodSeconds
 # and must exceed the measured worst-case model load.
@@ -43,9 +43,9 @@ probes:
     periodSeconds: 5
     failureThreshold: 3
 
-# PLACEHOLDER target; set after measuring CPU per Pod.
+# Percent of the CPU request: 100% = 300m average per Pod, below the single-Pod knee.
 hpa:
   enabled: true
   minReplicas: 1
   maxReplicas: 4
-  targetCPUUtilizationPercentage: 70
+  targetCPUUtilizationPercentage: 100

@@ -1,5 +1,5 @@
 // Staircase load test: one fixed-rate scenario per tier, so p95/p99 are reported per tier.
-// Env: RATES="10,25,50" PLATEAU_S=120 FLAT_RATE=0 FLAT_S=300 WARMUP_RATE=5 URL=http://fraud/predict
+// Env: RATES="10,25,50" PLATEAU_S=120 FLAT_RATE=0 FLAT_S=300 WARMUP_RATE=5 URL=http://fraud/predict SCALE_RATE=0
 import http from 'k6/http';
 import { Counter, Rate, Trend } from 'k6/metrics';
 
@@ -12,6 +12,12 @@ const FLAT_RATE = Number(__ENV.FLAT_RATE || 0);
 const tiers = [{ name: 'warmup', rate: Number(__ENV.WARMUP_RATE || 5), seconds: PLATEAU_S }];
 (__ENV.RATES || '10,25,50').split(',').forEach((r) => tiers.push({ name: `rps${r}`, rate: Number(r), seconds: PLATEAU_S }));
 if (FLAT_RATE > 0) tiers.push({ name: `flat${FLAT_RATE}`, rate: FLAT_RATE, seconds: FLAT_S });
+// Autoscaling test: same rate, judged as scale-up (window A) then steady state (window B).
+const SCALE_RATE = Number(__ENV.SCALE_RATE || 0);
+if (SCALE_RATE > 0) {
+  tiers.push({ name: `scaleup${SCALE_RATE}`, rate: SCALE_RATE, seconds: 90, window: 'A' });
+  tiers.push({ name: `steady${SCALE_RATE}`, rate: SCALE_RATE, seconds: 180, window: 'B' });
+}
 
 // Latency counts successful (200) requests only; 503 is intentional shedding.
 // Up to KNEE_RPS no shedding is allowed; above it up to 55% with at least 180 successful rps.
@@ -23,8 +29,14 @@ function degraded(t, baselineP95) {
   if (t.p99 > 250) why.push('p99>250ms');
   // The 2x rule finds the knee, so it does not apply to overload tiers.
   if (t.rate <= KNEE_RPS && t.p95 > 2 * baselineP95 && t.p95 > 20) why.push('p95>2x baseline');
-  if (t.unplanned > 0.001) why.push('unplanned>0.1%');
-  if (t.rate <= KNEE_RPS) {
+  // Window A has no limit on unplanned failures (reported only).
+  if (t.window !== 'A' && t.unplanned > 0.001) why.push('unplanned>0.1%');
+  if (t.window === 'A') {
+    if (t.shed > 0.55) why.push('503>55%');
+  } else if (t.window === 'B') {
+    if (t.shed > 0.001) why.push('503>0.1%');
+    if (t.goodput < t.rate * 0.995) why.push('goodput low');
+  } else if (t.rate <= KNEE_RPS) {
     if (t.shed > 0.001) why.push('503>0.1%');
   } else {
     if (t.shed > 0.55) why.push('503>55%');
@@ -41,6 +53,8 @@ const ok = { rate: 100, p95: 10, p99: 30, shed: 0, unplanned: 0, goodput: 100 };
   [{ ...ok, shed: 0.002 }, 1],
   [{ ...ok, rate: 400, p95: 90, shed: 0.5, goodput: 200 }, 0], // no 2x rule above the knee
   [{ ...ok, rate: 400, shed: 0.6, goodput: 160 }, 2],
+  [{ ...ok, rate: 400, window: 'A', shed: 0.5, unplanned: 0.1, goodput: 100 }, 0],
+  [{ ...ok, rate: 400, window: 'B', shed: 0.002, unplanned: 0.002, goodput: 390 }, 3],
 ].forEach(([t, want], i) => {
   const got = degraded(t, 5);
   if (got.length !== want) throw new Error(`degraded() self-check ${i}: ${got}`);
@@ -116,6 +130,7 @@ export function handleSummary(data) {
     const d = m('ok_duration', t.name);
     const r = {
       rate: t.rate,
+      window: t.window,
       p95: d['p(95)'] || 0,
       p99: d['p(99)'] || 0,
       shed: m('shed', t.name).rate || 0,
