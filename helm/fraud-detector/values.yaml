@@ -4,6 +4,12 @@ image:
   pullPolicy: IfNotPresent
 
 containerPort: 8080
+# /livez and /readyz, served by a separate process (app/probes.py).
+probePort: 8081
+# uvicorn answers 503 above this many open connections or requests. Hypothesis, tune from load tests.
+limitConcurrency: 10
+# Kernel accept queue (uvicorn default 2048). Every queued connection waits, so keep it short.
+backlog: 16
 
 # Empty means the scheduler may place Pods on any node.
 nodeSelector: {}
@@ -24,14 +30,16 @@ resources:
 # PLACEHOLDER timings. Startup budget = failureThreshold * periodSeconds
 # and must exceed the measured worst-case model load.
 probes:
-  path: /health
   startup:
     periodSeconds: 5
     failureThreshold: 30
+  # Liveness only catches a wedged process: about 30 s of failures before a restart.
   liveness:
+    timeoutSeconds: 3
     periodSeconds: 10
     failureThreshold: 3
   readiness:
+    timeoutSeconds: 3
     periodSeconds: 5
     failureThreshold: 3
 

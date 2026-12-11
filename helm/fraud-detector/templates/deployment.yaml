@@ -30,23 +30,34 @@ spec:
           ports:
             - name: http
               containerPort: {{ .Values.containerPort }}
+            - name: probes
+              containerPort: {{ .Values.probePort }}
+          env:
+            - name: PROBE_PORT
+              value: {{ .Values.probePort | quote }}
+            - name: UVICORN_LIMIT_CONCURRENCY
+              value: {{ .Values.limitConcurrency | quote }}
+            - name: UVICORN_BACKLOG
+              value: {{ .Values.backlog | quote }}
           resources:
             {{- toYaml .Values.resources | nindent 12 }}
           startupProbe:
             httpGet:
-              path: {{ .Values.probes.path }}
-              port: http
+              path: /readyz
+              port: probes
             periodSeconds: {{ .Values.probes.startup.periodSeconds }}
             failureThreshold: {{ .Values.probes.startup.failureThreshold }}
           livenessProbe:
             httpGet:
-              path: {{ .Values.probes.path }}
-              port: http
+              path: /livez
+              port: probes
+            timeoutSeconds: {{ .Values.probes.liveness.timeoutSeconds }}
             periodSeconds: {{ .Values.probes.liveness.periodSeconds }}
             failureThreshold: {{ .Values.probes.liveness.failureThreshold }}
           readinessProbe:
             httpGet:
-              path: {{ .Values.probes.path }}
-              port: http
+              path: /readyz
+              port: probes
+            timeoutSeconds: {{ .Values.probes.readiness.timeoutSeconds }}
             periodSeconds: {{ .Values.probes.readiness.periodSeconds }}
             failureThreshold: {{ .Values.probes.readiness.failureThreshold }}
