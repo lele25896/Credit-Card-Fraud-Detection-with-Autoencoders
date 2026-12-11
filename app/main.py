@@ -13,8 +13,10 @@ Run via Docker:
     docker-compose up
 """
 
+import asyncio
 import json
 import logging
+import os
 import pickle
 import sys
 from contextlib import asynccontextmanager
@@ -24,6 +26,9 @@ import torch
 import torch.nn as nn
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel, Field
+
+from app.limit import InFlightLimit
+from app.probes import Probes
 
 logging.basicConfig(stream=sys.stdout, level=logging.INFO, format="%(message)s")
 logger = logging.getLogger("fraud_api")
@@ -55,6 +60,8 @@ artifacts: dict = {}
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Load all ML artifacts once when the server starts."""
+    probes = Probes(int(os.environ["PROBE_PORT"])) if os.environ.get("PROBE_PORT") else None
+
     with open("config.json") as f:
         cfg = json.load(f)
 
@@ -73,8 +80,18 @@ async def lifespan(app: FastAPI):
     artifacts["threshold"]     = cfg["threshold"]
     artifacts["feature_order"] = cfg["feature_order"]
 
+    # Warmup: pay torch's first-call setup before reporting ready.
+    with torch.no_grad():
+        model(torch.zeros(1, cfg["input_dim"]))
+
+    if probes:
+        beating = asyncio.create_task(probes.heartbeat())
+        probes.ready.value = 1
+
     logger.info(json.dumps({"message": "startup", "threshold": cfg["threshold"]}))
     yield
+    if probes:
+        beating.cancel()
     logger.info(json.dumps({"message": "shutdown"}))
     artifacts.clear()
 
@@ -90,6 +107,9 @@ app = FastAPI(
     version="1.0.0",
     lifespan=lifespan,
 )
+
+if os.environ.get("MAX_IN_FLIGHT"):
+    app.add_middleware(InFlightLimit, limit=int(os.environ["MAX_IN_FLIGHT"]))
 
 
 # ── Pydantic schemas ───────────────────────────────────────────────────────────

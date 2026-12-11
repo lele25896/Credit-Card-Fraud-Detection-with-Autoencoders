@@ -1,0 +1,4 @@
+# Public, unauthenticated. Short window, destroyed the same day.
+# image.repository and image.tag are set at the GKE step (registry path not decided).
+service:
+  type: LoadBalancer

@@ -1,0 +1,51 @@
+image:
+  repository: fraud-detector
+  tag: local
+  pullPolicy: IfNotPresent
+
+containerPort: 8080
+# /livez and /readyz, served by a separate process (app/probes.py).
+probePort: 8081
+# /predict answers 503 when this many requests are already running (app/limit.py). Tune from load tests.
+maxInFlight: 5
+# Kernel accept queue (uvicorn default 2048). Every queued connection waits, so keep it short.
+backlog: 16
+
+# Empty means the scheduler may place Pods on any node.
+nodeSelector: {}
+
+service:
+  type: ClusterIP
+  port: 80
+
+# From the kind load tests: ~270m CPU per Pod at 100 rps, 320Mi peak memory.
+# No CPU limit on purpose: CPU is request only.
+resources:
+  requests:
+    cpu: 300m
+    memory: 384Mi
+  limits:
+    memory: 512Mi
+
+# PLACEHOLDER timings. Startup budget = failureThreshold * periodSeconds
+# and must exceed the measured worst-case model load.
+probes:
+  startup:
+    periodSeconds: 5
+    failureThreshold: 30
+  # Liveness only catches a wedged process: about 30 s of failures before a restart.
+  liveness:
+    timeoutSeconds: 3
+    periodSeconds: 10
+    failureThreshold: 3
+  readiness:
+    timeoutSeconds: 3
+    periodSeconds: 5
+    failureThreshold: 3
+
+# Percent of the CPU request: 100% = 300m average per Pod, below the single-Pod knee.
+hpa:
+  enabled: true
+  minReplicas: 1
+  maxReplicas: 4
+  targetCPUUtilizationPercentage: 100

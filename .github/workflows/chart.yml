@@ -1,0 +1,30 @@
+name: Chart checks
+
+# Rendering checks only: they cannot catch probe, resource or startup problems.
+on:
+  push:
+    branches: [main]
+    paths: ['helm/**', 'kind/**', 'loadtest/**', '.github/workflows/chart.yml']
+  pull_request:
+    branches: [main]
+    paths: ['helm/**', 'kind/**', 'loadtest/**', '.github/workflows/chart.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  chart:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: azure/setup-helm@v5
+        with:
+          version: v4.3.2
+
+      - name: Lint and render
+        run: |
+          for env in kind gke; do
+            helm lint --strict helm/fraud-detector -f helm/fraud-detector/values-$env.yaml
+            helm template fraud helm/fraud-detector -f helm/fraud-detector/values-$env.yaml > /dev/null
+          done
