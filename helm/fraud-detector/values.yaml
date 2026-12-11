@@ -6,8 +6,8 @@ image:
 containerPort: 8080
 # /livez and /readyz, served by a separate process (app/probes.py).
 probePort: 8081
-# uvicorn answers 503 above this many open connections or requests. Hypothesis, tune from load tests.
-limitConcurrency: 10
+# /predict answers 503 when this many requests are already running (app/limit.py). Tune from load tests.
+maxInFlight: 5
 # Kernel accept queue (uvicorn default 2048). Every queued connection waits, so keep it short.
 backlog: 16
 

@@ -25,6 +25,8 @@ const KNEE_RPS = 100;
 
 function degraded(t, baselineP95) {
   const why = [];
+  // Without a single success p95/p99 read 0 and would pass.
+  if (t.goodput === 0) why.push('no successful requests');
   if (t.p95 > 100) why.push('p95>100ms');
   if (t.p99 > 250) why.push('p99>250ms');
   // The 2x rule finds the knee, so it does not apply to overload tiers.
@@ -55,6 +57,7 @@ const ok = { rate: 100, p95: 10, p99: 30, shed: 0, unplanned: 0, goodput: 100 };
   [{ ...ok, rate: 400, shed: 0.6, goodput: 160 }, 2],
   [{ ...ok, rate: 400, window: 'A', shed: 0.5, unplanned: 0.1, goodput: 100 }, 0],
   [{ ...ok, rate: 400, window: 'B', shed: 0.002, unplanned: 0.002, goodput: 390 }, 3],
+  [{ ...ok, rate: 400, window: 'A', p95: 0, p99: 0, unplanned: 1, goodput: 0 }, 1], // total outage
 ].forEach(([t, want], i) => {
   const got = degraded(t, 5);
   if (got.length !== want) throw new Error(`degraded() self-check ${i}: ${got}`);

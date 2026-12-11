@@ -16,10 +16,12 @@ STALE_AFTER_S = 10.0
 
 
 def status(path: str, main_alive: bool, beat_age_s: float, ready: int) -> int:
+    alive = main_alive and beat_age_s <= STALE_AFTER_S
     if path == "/livez":
-        return 200 if main_alive and beat_age_s <= STALE_AFTER_S else 503
+        return 200 if alive else 503
     if path == "/readyz":
-        return 200 if ready else 503
+        # A hung Pod must leave the Service before liveness restarts it.
+        return 200 if ready and alive else 503
     return 404
 
 

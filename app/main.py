@@ -27,6 +27,7 @@ import torch.nn as nn
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel, Field
 
+from app.limit import InFlightLimit
 from app.probes import Probes
 
 logging.basicConfig(stream=sys.stdout, level=logging.INFO, format="%(message)s")
@@ -106,6 +107,9 @@ app = FastAPI(
     version="1.0.0",
     lifespan=lifespan,
 )
+
+if os.environ.get("MAX_IN_FLIGHT"):
+    app.add_middleware(InFlightLimit, limit=int(os.environ["MAX_IN_FLIGHT"]))
 
 
 # ── Pydantic schemas ───────────────────────────────────────────────────────────

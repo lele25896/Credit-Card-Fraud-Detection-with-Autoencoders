@@ -35,8 +35,8 @@ spec:
           env:
             - name: PROBE_PORT
               value: {{ .Values.probePort | quote }}
-            - name: UVICORN_LIMIT_CONCURRENCY
-              value: {{ .Values.limitConcurrency | quote }}
+            - name: MAX_IN_FLIGHT
+              value: {{ .Values.maxInFlight | quote }}
             - name: UVICORN_BACKLOG
               value: {{ .Values.backlog | quote }}
           resources:
