@@ -21,6 +21,8 @@ permissions:
 jobs:
   # IaC gate: fmt + validate + plan on every PR, apply on main.
   terraform:
+    # Dependabot runs get no secrets, so the GCP login would fail on its PRs.
+    if: github.actor != 'dependabot[bot]'
     runs-on: ubuntu-latest
     defaults:
       run:
