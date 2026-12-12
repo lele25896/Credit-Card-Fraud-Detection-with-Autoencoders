@@ -11,6 +11,9 @@ maxInFlight: 5
 # Kernel accept queue (uvicorn default 2048). Every queued connection waits, so keep it short.
 backlog: 16
 
+# Delay between a Pod being told to stop and the API shutting down (needs Kubernetes 1.30+).
+preStopSleepSeconds: 5
+
 # Empty means the scheduler may place Pods on any node.
 nodeSelector: {}
 

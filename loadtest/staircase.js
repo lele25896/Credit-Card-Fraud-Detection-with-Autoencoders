@@ -1,5 +1,5 @@
 // Staircase load test: one fixed-rate scenario per tier, so p95/p99 are reported per tier.
-// Env: RATES="10,25,50" PLATEAU_S=120 FLAT_RATE=0 FLAT_S=300 WARMUP_RATE=5 URL=http://fraud/predict SCALE_RATE=0
+// Env: RATES="10,25,50" PLATEAU_S=120 FLAT_RATE=0 FLAT_S=300 WARMUP_RATE=5 URL=http://fraud/predict SCALE_RATE=0 SCALEUP_S=90
 import http from 'k6/http';
 import { Counter, Rate, Trend } from 'k6/metrics';
 
@@ -15,7 +15,7 @@ if (FLAT_RATE > 0) tiers.push({ name: `flat${FLAT_RATE}`, rate: FLAT_RATE, secon
 // Autoscaling test: same rate, judged as scale-up (window A) then steady state (window B).
 const SCALE_RATE = Number(__ENV.SCALE_RATE || 0);
 if (SCALE_RATE > 0) {
-  tiers.push({ name: `scaleup${SCALE_RATE}`, rate: SCALE_RATE, seconds: 90, window: 'A' });
+  tiers.push({ name: `scaleup${SCALE_RATE}`, rate: SCALE_RATE, seconds: Number(__ENV.SCALEUP_S || 90), window: 'A' });
   tiers.push({ name: `steady${SCALE_RATE}`, rate: SCALE_RATE, seconds: 180, window: 'B' });
 }
 

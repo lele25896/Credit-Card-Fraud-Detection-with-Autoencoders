@@ -39,6 +39,11 @@ spec:
               value: {{ .Values.maxInFlight | quote }}
             - name: UVICORN_BACKLOG
               value: {{ .Values.backlog | quote }}
+          # Keep serving while the Service stops routing here; without it a rollout drops requests.
+          lifecycle:
+            preStop:
+              sleep:
+                seconds: {{ .Values.preStopSleepSeconds }}
           resources:
             {{- toYaml .Values.resources | nindent 12 }}
           startupProbe:
