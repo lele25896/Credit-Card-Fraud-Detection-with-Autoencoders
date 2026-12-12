@@ -5,12 +5,12 @@ services:
     build: .
     container_name: fraud-detection-api
     ports:
-      - "8000:8000"
+      - "8000:8080"
     restart: unless-stopped
     environment:
       - PYTHONUNBUFFERED=1
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8080/health')"]
       interval: 30s
       timeout: 5s
       retries: 3
