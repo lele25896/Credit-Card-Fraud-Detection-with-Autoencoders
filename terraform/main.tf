@@ -30,6 +30,25 @@ resource "google_artifact_registry_repository" "fraud_api" {
   format        = "DOCKER"
   location      = var.region
   depends_on    = [google_project_service.artifactregistry]
+
+  cleanup_policy_dry_run = false
+
+  cleanup_policies {
+    id     = "delete-old"
+    action = "DELETE"
+    condition {
+      tag_state = "ANY"
+    }
+  }
+
+  # KEEP wins over DELETE. One deploy stores 3 versions (index, image, attestation), so 15 = 5 deploys.
+  cleanup_policies {
+    id     = "keep-last-5-deploys"
+    action = "KEEP"
+    most_recent_versions {
+      keep_count = 15
+    }
+  }
 }
 
 resource "google_cloud_run_v2_service" "fraud_api" {
