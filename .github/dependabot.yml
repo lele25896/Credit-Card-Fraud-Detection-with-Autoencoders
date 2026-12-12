@@ -8,6 +8,13 @@ updates:
     groups:
       python-deps:
         patterns: ["*"]
+    # scaler.pkl is a scikit-learn 1.7.2 pickle: bump both by hand and rerun save_artifacts.py.
+    # Recent numpy also needs a newer Python than the 3.11 used here.
+    ignore:
+      - dependency-name: "numpy"
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
+      - dependency-name: "scikit-learn"
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:

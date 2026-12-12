@@ -1,6 +1,6 @@
 fastapi==0.166.0
 uvicorn[standard]==0.56.0
 torch>=2.15.0
-numpy==2.5.5
-scikit-learn==1.9.1
+numpy==1.26.4
+scikit-learn==1.7.2
 pydantic==2.14.4
