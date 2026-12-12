@@ -5,3 +5,19 @@ image:
 # Public, unauthenticated. Short window, destroyed the same day.
 service:
   type: LoadBalancer
+
+# The kind sizing (300m) failed here. A cloud vCPU is slower (~400m per Pod at 100 rps, 270m on the
+# laptop) and there is little idle CPU to borrow, so a Pod gets roughly what it requests.
+# Memory: Autopilot requires at least 1 GiB per requested vCPU.
+resources:
+  requests:
+    cpu: 750m
+    memory: 768Mi
+  limits:
+    memory: 768Mi
+
+# 40% = 300m per Pod, the same absolute trigger as on kind. At 100% a Pod that cannot burst above
+# its request would never look busy enough to add another. 4 Pods had no margin at 400 rps.
+hpa:
+  maxReplicas: 6
+  targetCPUUtilizationPercentage: 40

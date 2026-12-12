@@ -62,6 +62,16 @@ try {
             if ($wait.Elapsed.TotalSeconds -gt 180) { throw 'HPA never got a CPU reading' }
             Start-Sleep -Seconds 5
         }
+        # Startup CPU can trigger a scale-up before any load; the test must begin from 1 Pod.
+        # Scaling back down takes over 5 minutes (HPA stabilization window).
+        $wait.Restart()
+        $calm = 0
+        while ($calm -lt 6) {
+            if ($wait.Elapsed.TotalSeconds -gt 900) { throw 'HPA never settled at 1 Pod' }
+            $n = kubectl --context $ctx get hpa fraud -o jsonpath='{.status.currentReplicas}/{.status.desiredReplicas}'
+            $calm = if ($n -eq '1/1') { $calm + 1 } else { 0 }
+            Start-Sleep -Seconds 5
+        }
     }
 
     kubectl --context $ctx delete job k6 --ignore-not-found --wait | Out-Null
@@ -75,6 +85,10 @@ metadata:
 spec:
   backoffLimit: 0
   template:
+    metadata:
+      annotations:
+        # Autopilot removes underused nodes and once killed k6 mid-run.
+        cluster-autoscaler.kubernetes.io/safe-to-evict: "false"
     spec:
       restartPolicy: Never
       $k6Placement
@@ -99,7 +113,7 @@ spec:
             name: k6-script
 "@ | kubectl --context $ctx apply -f - | Out-Null
     Assert-Ok 'k6 job'
-    kubectl --context $ctx wait pod -l job-name=k6 --for=condition=Ready --timeout=10m | Out-Null
+    kubectl --context $ctx wait job/k6 "--for=jsonpath={.status.ready}=1" --timeout=10m | Out-Null
     Assert-Ok 'k6 pod start'
     $wait = [Diagnostics.Stopwatch]::StartNew()
     while (-not ((kubectl --context $ctx logs job/k6) -match 'LOAD_START')) {
