@@ -1,6 +1,7 @@
-# Load test on the kind cluster "fraud", k6 as a Job on the loadgen node. Default: HPA off, 1 replica.
+# Load test on the kind cluster "fraud" (or GKE with -GkeTag), k6 as a Job on the loadgen node. Default: HPA off, 1 replica.
 # -Hpa: autoscaling on, starting from 1 Pod: .\loadtest\run.ps1 -Hpa -Rates "100" -PlateauSec 60 -ScaleRate 400
 # Needs the image already loaded: kind load docker-image fraud-detector:local --name fraud
+# GKE: -GkeTag <image sha> runs the same test on the cluster from terraform-gke/. No host CPU there.
 # Example: .\loadtest\run.ps1 -Rates "10,25,50" -PlateauSec 120 -FlatRate 25 -FlatSec 300
 param(
     [string]$Rates = '10,25,50',
@@ -9,26 +10,42 @@ param(
     [int]$FlatSec = 300,
     [int]$WarmupRate = 5,
     [switch]$Hpa,
-    [int]$ScaleRate = 0
+    [int]$ScaleRate = 0,
+    [int]$ScaleUpSec = 90,
+    [string]$GkeTag = ''
 )
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
 $ctx = 'kind-fraud'
+$chartArgs = @('-f', "$root\helm\fraud-detector\values-kind.yaml")
+# k6 must not share a node with the API: on kind it is pinned to its own worker.
+$k6Placement = 'nodeSelector: {role: loadgen}'
+$k6Resources = '{}'
+if ($GkeTag) {
+    $ctx = 'gke_fraud-detector-499714_europe-west1_fraud'
+    $chartArgs = @('-f', "$root\helm\fraud-detector\values-gke.yaml", '--set', "image.tag=$GkeTag")
+    # Autopilot has no fixed nodes: keep k6 off the API's node and reserve enough CPU for it.
+    $k6Placement = 'affinity: {podAntiAffinity: {requiredDuringSchedulingIgnoredDuringExecution: [{topologyKey: kubernetes.io/hostname, labelSelector: {matchLabels: {app.kubernetes.io/instance: fraud}}}]}}'
+    $k6Resources = '{requests: {cpu: "2", memory: 2Gi}}'
+}
 $out = Join-Path $PSScriptRoot ('results\' + (Get-Date -Format 'yyyyMMdd-HHmmss'))
 
 function Assert-Ok($what) { if ($LASTEXITCODE -ne 0) { throw "$what failed" } }
 function Invoke-Chart([string[]]$extra) {
-    helm --kube-context $ctx upgrade --install fraud "$root\helm\fraud-detector" -f "$root\helm\fraud-detector\values-kind.yaml" --wait --timeout 4m @extra | Out-Null
+    helm --kube-context $ctx upgrade --install fraud "$root\helm\fraud-detector" @chartArgs --wait --timeout 10m @extra | Out-Null
     Assert-Ok 'helm install of the API'
 }
 function Get-HostCpu {
+    if ($GkeTag) { return 0 }
     # Hypervisor counter: the ordinary Windows CPU counter does not include the WSL2 VM. Class name is locale-independent.
     (Get-CimInstance Win32_PerfFormattedData_HvStats_HyperVHypervisorLogicalProcessor -Filter "Name='_Total'").PercentTotalRunTime
 }
 
 # --kubelet-insecure-tls: kind kubelets use self-signed certificates. Local test cluster only.
-helm --kube-context $ctx upgrade --install metrics-server metrics-server --repo https://kubernetes-sigs.github.io/metrics-server/ --version 3.14.0 -n kube-system --set 'args={--kubelet-insecure-tls}' --wait --timeout 4m | Out-Null
-Assert-Ok 'metrics-server install'
+if (-not $GkeTag) {
+    helm --kube-context $ctx upgrade --install metrics-server metrics-server --repo https://kubernetes-sigs.github.io/metrics-server/ --version 3.14.0 -n kube-system --set 'args={--kubelet-insecure-tls}' --wait --timeout 4m | Out-Null
+    Assert-Ok 'metrics-server install'
+}
 
 New-Item -ItemType Directory -Force $out | Out-Null
 try {
@@ -45,6 +62,16 @@ try {
             if ($wait.Elapsed.TotalSeconds -gt 180) { throw 'HPA never got a CPU reading' }
             Start-Sleep -Seconds 5
         }
+        # Startup CPU can trigger a scale-up before any load; the test must begin from 1 Pod.
+        # Scaling back down takes over 5 minutes (HPA stabilization window).
+        $wait.Restart()
+        $calm = 0
+        while ($calm -lt 6) {
+            if ($wait.Elapsed.TotalSeconds -gt 900) { throw 'HPA never settled at 1 Pod' }
+            $n = kubectl --context $ctx get hpa fraud -o jsonpath='{.status.currentReplicas}/{.status.desiredReplicas}'
+            $calm = if ($n -eq '1/1') { $calm + 1 } else { 0 }
+            Start-Sleep -Seconds 5
+        }
     }
 
     kubectl --context $ctx delete job k6 --ignore-not-found --wait | Out-Null
@@ -58,14 +85,18 @@ metadata:
 spec:
   backoffLimit: 0
   template:
+    metadata:
+      annotations:
+        # Autopilot removes underused nodes and once killed k6 mid-run.
+        cluster-autoscaler.kubernetes.io/safe-to-evict: "false"
     spec:
       restartPolicy: Never
-      nodeSelector:
-        role: loadgen
+      $k6Placement
       containers:
         - name: k6
           image: grafana/k6:2.4.0
           args: ["run", "--quiet", "/scripts/staircase.js"]
+          resources: $k6Resources
           env:
             - {name: RATES, value: "$Rates"}
             - {name: PLATEAU_S, value: "$PlateauSec"}
@@ -73,6 +104,7 @@ spec:
             - {name: FLAT_S, value: "$FlatSec"}
             - {name: WARMUP_RATE, value: "$WarmupRate"}
             - {name: SCALE_RATE, value: "$ScaleRate"}
+            - {name: SCALEUP_S, value: "$ScaleUpSec"}
           volumeMounts:
             - {name: scripts, mountPath: /scripts}
       volumes:
@@ -81,7 +113,7 @@ spec:
             name: k6-script
 "@ | kubectl --context $ctx apply -f - | Out-Null
     Assert-Ok 'k6 job'
-    kubectl --context $ctx wait pod -l job-name=k6 --for=condition=Ready --timeout=4m | Out-Null
+    kubectl --context $ctx wait job/k6 "--for=jsonpath={.status.ready}=1" --timeout=10m | Out-Null
     Assert-Ok 'k6 pod start'
     $wait = [Diagnostics.Stopwatch]::StartNew()
     while (-not ((kubectl --context $ctx logs job/k6) -match 'LOAD_START')) {
@@ -91,7 +123,7 @@ spec:
 
     $tiers = @(@{n = 'warmup'; s = $PlateauSec }) + @($Rates.Split(',') | ForEach-Object { @{n = "rps$_"; s = $PlateauSec } })
     if ($FlatRate -gt 0) { $tiers += @{n = "flat$FlatRate"; s = $FlatSec } }
-    if ($ScaleRate -gt 0) { $tiers += @{n = "scaleup$ScaleRate"; s = 90 }, @{n = "steady$ScaleRate"; s = 180 } }
+    if ($ScaleRate -gt 0) { $tiers += @{n = "scaleup$ScaleRate"; s = $ScaleUpSec }, @{n = "steady$ScaleRate"; s = 180 } }
     $total = ($tiers | ForEach-Object { $_.s } | Measure-Object -Sum).Sum
 
     $clock = [Diagnostics.Stopwatch]::StartNew()
@@ -129,7 +161,8 @@ spec:
     # Highest average over any window of 3 samples (about 15 s).
     $worst = 0
     for ($i = 0; $i -le $cpu.Count - 3; $i++) { $worst = [math]::Max($worst, ($cpu[$i..($i + 2)] | Measure-Object -Average).Average) }
-    $peak = (Import-Csv "$out\pods.csv" | ForEach-Object { [int]$_.mem_mi } | Measure-Object -Maximum).Maximum
+    # No file when metrics were never available.
+    $peak = if (Test-Path "$out\pods.csv") { (Import-Csv "$out\pods.csv" | ForEach-Object { [int]$_.mem_mi } | Measure-Object -Maximum).Maximum } else { 'n/a' }
 
     Get-Content "$out\k6.txt" | Select-String -Pattern '^SUMMARY' -Context 0, 20 | ForEach-Object { $_.Context.PostContext }
     Get-Content "$out\api-pod.txt"
@@ -143,7 +176,7 @@ spec:
     "liveness/readiness events:"; if ($events) { $events } else { 'none' }
     Set-Content "$out\probe-events.txt" -Value $events -Encoding utf8
     "peak sampled memory: $peak Mi"
-    "worst ~15 s host CPU: $([int]$worst) %"
+    if ($GkeTag) { 'host CPU: not measured on GKE' } else { "worst ~15 s host CPU: $([int]$worst) %" }
     if ($worst -ge 80) { 'DISCARD THIS RUN: host CPU reached 80 %' }
     "results: $out"
 }

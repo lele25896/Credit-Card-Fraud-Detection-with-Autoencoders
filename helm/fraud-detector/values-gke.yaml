@@ -1,4 +1,23 @@
+# Same image Cloud Run runs. Pass the tag (a commit sha) with --set image.tag=...
+image:
+  repository: europe-west1-docker.pkg.dev/fraud-detector-499714/fraud-api/fraud-api
+
 # Public, unauthenticated. Short window, destroyed the same day.
-# image.repository and image.tag are set at the GKE step (registry path not decided).
 service:
   type: LoadBalancer
+
+# The kind sizing (300m) failed here. A cloud vCPU is slower (~400m per Pod at 100 rps, 270m on the
+# laptop) and there is little idle CPU to borrow, so a Pod gets roughly what it requests.
+# Memory: Autopilot requires at least 1 GiB per requested vCPU.
+resources:
+  requests:
+    cpu: 750m
+    memory: 768Mi
+  limits:
+    memory: 768Mi
+
+# 40% = 300m per Pod, the same absolute trigger as on kind. At 100% a Pod that cannot burst above
+# its request would never look busy enough to add another. 4 Pods had no margin at 400 rps.
+hpa:
+  maxReplicas: 6
+  targetCPUUtilizationPercentage: 40

@@ -3,10 +3,10 @@ name: Deploy to Cloud Run
 on:
   push:
     branches: [main]
-    paths-ignore: ['**.md', '.gitignore', 'helm/**', 'kind/**', 'loadtest/**']
+    paths-ignore: ['**.md', '.gitignore', 'helm/**', 'kind/**', 'loadtest/**', 'terraform-gke/**']
   pull_request:
     branches: [main]
-    paths-ignore: ['**.md', '.gitignore', 'helm/**', 'kind/**', 'loadtest/**']
+    paths-ignore: ['**.md', '.gitignore', 'helm/**', 'kind/**', 'loadtest/**', 'terraform-gke/**']
 
 env:
   PROJECT: fraud-detector-499714
@@ -23,6 +23,8 @@ jobs:
   terraform:
     # Dependabot runs get no secrets, so the GCP login would fail on its PRs.
     if: github.actor != 'dependabot[bot]'
+    # Failing tests must stop the apply, not only the deploy.
+    needs: test
     runs-on: ubuntu-latest
     defaults:
       run:
